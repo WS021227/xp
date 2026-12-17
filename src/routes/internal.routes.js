@@ -1,0 +1,33 @@
+/**
+ * @file dual-mode/src/routes/internal.routes.js
+ * @description 内部路由，提供系统内部使用的接口，如 WebSocket 连接状态检查
+ * @author dual-mode
+ * @license MIT
+ * @see {@link https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/receive
+ */
+import express from 'express';
+import store from '../core/store/index.js';
+import feishuWSClient from '../integrations/feishu/wsClient.js';
+
+const router = express.Router();
+
+router.get('/order/:orderId', async (req, res) => {
+  const key = `synced_order_${req.params.orderId}`;
+  const data = await store.get(key);
+  if (!data) return res.status(404).json({ error: 'Order not found' });
+  res.json({ orderId: req.params.orderId, data });
+});
+
+// WebSocket连接状态检查接口
+router.get('/health/feishu', (req, res) => {
+  const status = feishuWSClient.getStatus();
+  
+  res.json({
+    service: 'feishu-websocket',
+    status: status.isConnected ? 'healthy' : 'unhealthy',
+    details: status,
+    timestamp: new Date().toISOString()
+  });
+});
+
+export default router;
