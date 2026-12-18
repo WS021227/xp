@@ -1,24 +1,46 @@
-import { execSync } from 'node:child_process';
+// 防乱码：在 Node.js 启动时，强制将 Windows 终端编码切换为 UTF-8
+import { execSync } from 'child_process';
+if (process.platform === 'win32') {
+  try { execSync('chcp 65001', { stdio: 'ignore' }); } catch (e) { }
+  try { execSync('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8', { shell: 'powershell', stdio: 'ignore' }); } catch (e) { }
+}
 import 'dotenv/config'; // 加载环境变量
-import app from './src/app.js';
+import 'express-async-errors'; // 捕获 async 错误
+import express from 'express';// Express 框架
+import cors from 'cors'; // 允许跨域请求
+import router from './src/routes/index.js'; //路由
 import config from './src/config/index.js'; // 配置
 import store from './src/core/store/index.js'; // 存储层 (内存/MongoDB)
 import { logger } from './src/utils/logger.js'; // 日志工具
 import tokenManager from './src/integrations/feishu/tokenManager.js';// 飞书 Token 管理器
 import feishuWSClient from './src/integrations/feishu/wsClient.js'; // 飞书 WebSocket 客户端
 import feishuMessageQueue from './src/core/feishuMessageQueue.js';
-import syncQueue from './src/core/syncQueue.js';
-import { getList } from './playwright/xpamApi.js';
+import { syncQueue } from './src/controllers/procurement.controller.js';
 
-if (process.platform === 'win32' && process.stdout.isTTY) {
-  try {
-    execSync('chcp 65001', { stdio: 'ignore' });
-  } catch (err) {
-    logger.warn({ err }, '无法将 Windows 控制台切换为 UTF-8');
-  }
-}
+import {getList} from './playwright/xpamApi.js'
 
+const app = express();
 let httpServer;
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));// 解析POST JSON 请求体
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));// 解析POST URL-encoded 请求体（表单）
+app.use(cors());// 允许跨域请求
+
+app.use('/api', router);// 注册路由
+
+/**
+ * 全局错误处理器
+ * 捕获所有未处理的异常，返回 500 错误
+ */
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status <= 599
+    ? err.status
+    : 500;
+  if (status >= 500) logger.error({ err }, 'Global request error');
+  else logger.warn({ status }, 'Request rejected');
+  res.status(status).json({ error: status === 413 ? 'Payload Too Large' : 'Request failed' });
+});
 
 /**
  * 启动函数
@@ -26,7 +48,6 @@ let httpServer;
  * 2. 预热飞书 Token (用于主动调用 API 发消息)
  * 3. 启动飞书 WebSocket 长连接
  * 4. 启动 Express HTTP 服务
- * @returns {Promise<void>}
  */
 async function start() {
   // 1. 初始化存储层 (内存/MongoDB)
@@ -81,7 +102,6 @@ start().catch(err => {
  * 3. 输出日志并退出进程
  */
 let shuttingDown = false;
-// 收到退出信号后停止接收请求，等待队列和存储安全关闭。
 const shutdown = async (signal) => {
   if (shuttingDown) return;
   shuttingDown = true;

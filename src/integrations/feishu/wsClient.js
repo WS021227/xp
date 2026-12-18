@@ -11,7 +11,6 @@ import { logger } from '../../utils/logger.js';
 import { enqueueFeishuMessage } from '../../core/feishuMessageQueue.js';
 
 class FeishuWSClient {
-  // 创建唯一的飞书 WebSocket 客户端并初始化连接状态。
   constructor() {
     // 1. 初始化官方 SDK 的 WebSocket 客户端
     this.wsClient = new lark.WSClient({
@@ -29,13 +28,13 @@ class FeishuWSClient {
     };
   }
 
-  // 启动长连接，并把收到的消息事件放入处理队列。
+  // 2. 启动长连接并注册事件监听
   async start() {
     logger.info('[Feishu WS] 正在建立 WebSocket 长连接...');
 
     // 创建事件分发器
     const eventDispatcher = new lark.EventDispatcher({}).register({
-      // 处理普通文本消息。
+      // 监听“接收消息”事件 (对应之前的 im.message.receive_v1)
       'im.message.receive_v1': async (data) => {
         try {
           // 官方 SDK 解析后的数据结构非常干净，直接提取核心信息
@@ -73,7 +72,6 @@ class FeishuWSClient {
           logger.error(`[Feishu WS] 事件处理异常: ${err.message}`);
         }
       },
-      // 处理用户点击交互卡片产生的回调。
       'card.action.trigger': async (data) => {
         try {
           const eventId = data.header?.event_id;
@@ -106,12 +104,11 @@ class FeishuWSClient {
     logger.info('[Feishu WS] WebSocket 长连接已建立');
   }
 
-  // 返回最近一次记录的连接状态。
+  // 获取连接状态
   getStatus() {
     return this.connectionStatus;
   }
 
-  // 主动断开 WebSocket 并记录断开时间。
   stop() {
     this.wsClient.close({ force: true });
     this.connectionStatus.isConnected = false;

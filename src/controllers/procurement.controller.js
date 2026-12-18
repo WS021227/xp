@@ -1,12 +1,17 @@
 /**
  * 采购平台回调接口
  */
-import syncQueue from '../core/syncQueue.js';
+import MemoryQueue from '../core/memoryQueue.js';
 import store from '../core/store/index.js';
+import syncWorker from '../workers/sync.worker.js';
+
+export const syncQueue = new MemoryQueue('sync_queue', syncWorker, {
+  maxConcurrent: 20,
+  maxLength: 1000
+});
 
 const pendingOrderClaims = new Map();
 
-// 避免同一订单的并发回调重复入队。
 const claimAndEnqueueOrder = async (key, orderId) => {
   let pending = pendingOrderClaims.get(key);
   if (!pending) {
@@ -31,7 +36,6 @@ const claimAndEnqueueOrder = async (key, orderId) => {
   }
 };
 
-/** 校验采购回调，并确保同一订单只进入一次同步队列。 */
 export const handleCallback = async (req, res, next) => {
   try {
     const { orderId } = req.body;

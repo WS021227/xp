@@ -4,7 +4,6 @@
 import { enqueueFeishuMessage } from '../core/feishuMessageQueue.js';
 import { logger } from '../utils/logger.js';
 
-/** 接收飞书事件，并把需要处理的消息放入队列。 */
 export const handleWebhook = async (req, res, next) => {
   try {
     const body = req.body;

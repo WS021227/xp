@@ -13,7 +13,6 @@ import { getBearerToken, requireRequestToken } from '../utils/requestAuth.js';
 
 const router = express.Router();
 
-// 查询已接收的采购订单同步状态。
 router.get('/order/:orderId', requireRequestToken({
   expectedToken: config.internalApiToken,
   getToken: getBearerToken,
@@ -26,7 +25,6 @@ router.get('/order/:orderId', requireRequestToken({
 });
 
 // WebSocket连接状态检查接口
-// 返回飞书长连接的当前状态，方便排查连接问题。
 router.get('/health/feishu', (req, res) => {
   const status = feishuWSClient.getStatus();
   

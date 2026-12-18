@@ -4,30 +4,18 @@
  * @author dual-mode
  * @license MIT
  */
-import { searchAssets } from '../application/index.js';
+import assetClient from '../integrations/asset/client.js';
 import messageSender from '../integrations/feishu/messageSender.js';
 import tokenManager from '../integrations/feishu/tokenManager.js';
-import {
-  decodeOAuthState,
-  encodeOAuthState,
-  OAUTH_STATE_TTL_MS
-} from '../integrations/feishu/oauthState.js';
+import { decodeOAuthState, encodeOAuthState } from '../integrations/feishu/oauthState.js';
 import config from '../config/index.js';
 import { logger } from '../utils/logger.js';
 
 /**
- * @typedef {object} AssetQueryInput
- * @property {string} chatId Feishu chat used for the user-facing response.
- * @property {string} senderId Feishu open_id of the requester.
- * @property {string} [keyword] Optional asset search term.
+ * 核心入口：处理用户查询资产的请求
+ * 逻辑：检查用户是否已授权 -> 未授权发卡片 / 已授权直接查
  */
-
-/**
- * 处理用户资产查询，并在需要时发送授权卡片。
- * @param {AssetQueryInput} input
- * @returns {Promise<void>}
- */
-export const queryMyAssets = async ({ chatId, senderId, keyword = '' }) => {
+export const queryMyAssets = async (chatId, senderId, keyword) => {
   logger.debug('[AssetService] 收到资产查询请求');
 
   // 1. 检查该用户是否已经授权过 (有无 user_access_token)
@@ -42,17 +30,18 @@ export const queryMyAssets = async ({ chatId, senderId, keyword = '' }) => {
 
   // 分支 B：已授权，直接查询资产并回复
   logger.debug('[AssetService] 用户已授权，开始查询资产');
-  await fetchAndReplyAssets({ chatId, openId: senderId, keyword });
+  await fetchAndReplyAssets(chatId, senderId, keyword);
 };
 
-// 把本机回调地址和加密后的授权 state 组合成链接。
+/**
+ * 构造并发送飞书授权卡片
+ */
 const buildOAuthUrl = (state) => {
   const authUrl = new URL('/api/feishu/authorize', config.feishu.redirectUri);
   authUrl.searchParams.set('state', state);
   return authUrl.toString();
 };
 
-// 根据当前授权状态生成可点击授权卡片或登录链接卡片。
 const buildAuthCard = (state, withOAuthLink = false) => ({
   config: {
     update_multi: true
@@ -94,7 +83,6 @@ const buildAuthCard = (state, withOAuthLink = false) => ({
 
 const pendingAuthorizationCards = new Map();
 
-// 记录尚未完成授权的卡片，方便授权后更新原卡片。
 const rememberAuthorizationCard = (state, messageId) => {
   const now = Date.now();
   for (const [pendingState, card] of pendingAuthorizationCards) {
@@ -106,7 +94,6 @@ const rememberAuthorizationCard = (state, messageId) => {
   pendingAuthorizationCards.set(state, { messageId, expiresAt: now + 10 * 60 * 1000 });
 };
 
-/** 授权完成后，把原卡片改成不会再次触发登录的状态。 */
 export const completeAuthorizationCard = async (state) => {
   const pendingCard = pendingAuthorizationCards.get(state);
   if (!pendingCard) return;
@@ -120,14 +107,12 @@ export const completeAuthorizationCard = async (state) => {
   }
 };
 
-// 创建带加密 state 的授权卡片并发送到聊天窗口。
 async function sendAuthCard(chatId, openId) {
   const state = encodeOAuthState({ openId, issuedAt: Date.now() });
   await messageSender.sendCard(chatId, buildAuthCard(state));
   logger.debug('[AssetService] 授权卡片已发送');
 }
 
-/** 处理用户点击授权卡片的动作，并更新原卡片为登录链接。 */
 export const handleAuthorizationCardAction = async ({ chatId, messageId, senderId, value }) => {
   const actionValue = typeof value === 'string'
     ? (() => {
@@ -145,7 +130,7 @@ export const handleAuthorizationCardAction = async ({ chatId, messageId, senderI
   const receiveIdType = chatId ? 'chat_id' : 'open_id';
   let intent;
   try {
-    intent = decodeOAuthState(actionValue.state, { allowExpired: true });
+    intent = decodeOAuthState(actionValue.state);
   } catch {
     await messageSender.sendText(receiveId, '此授权卡片已过期，请重新发送“查询资产”。', receiveIdType);
     return;
@@ -162,9 +147,7 @@ export const handleAuthorizationCardAction = async ({ chatId, messageId, senderI
     return;
   }
 
-  const renewedState = Date.now() - intent.issuedAt > OAUTH_STATE_TTL_MS
-    ? encodeOAuthState({ openId: senderId, issuedAt: Date.now() })
-    : actionValue.state;
+  const renewedState = encodeOAuthState({ openId: senderId, issuedAt: Date.now() });
   if (!messageId) {
     logger.error('[AssetService] 卡片回调缺少消息 ID，无法更新原授权卡片');
     await messageSender.sendText(
@@ -180,17 +163,29 @@ export const handleAuthorizationCardAction = async ({ chatId, messageId, senderI
 }
 
 /**
- * 查询资产并把整理后的结果发送回飞书聊天。
- * 这个方法由用户查询和授权完成后的流程调用。
- * @param {{ chatId: string, openId: string, keyword?: string }} input
- * @returns {Promise<void>}
+ * 调用资产平台 API 查询资产，并将结果回复给用户
+ * 这个方法会被两个地方调用：
+ * 1. 用户发消息时，如果已授权，直接调用
+ * 2. OAuth 回调成功后，自动调用
  */
-export const fetchAndReplyAssets = async ({ chatId, openId, keyword = '' }) => {
+export const fetchAndReplyAssets = async (chatId, openId, keyword) => {
   try {
-    // 1. 查询资产；应用层负责授权检查和上游响应归一化
+    // 1. 获取用户的 Token (必须存在，否则调用方逻辑有问题)
+    const userToken = await tokenManager.getCachedUserToken(openId);
+    if (!userToken) {
+      throw new Error('用户 Token 不存在，请重新授权');
+    }
+
+    // 2. 调用资产平台 API (拦截器会自动注入 user_access_token)
     logger.debug('[AssetService] 调用资产平台 API');
 
-    const { assets } = await searchAssets({ userId: openId, keyword: keyword || '' });
+    const res = await assetClient.get('/api/assets/my-list', {
+      params: { keyword: keyword || undefined },
+      openId
+    });
+
+    // 3. 格式化结果并回复
+    const assets = res.data?.data || res.data || [];
 
     if (!Array.isArray(assets) || assets.length === 0) {
       const msg = keyword

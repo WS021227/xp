@@ -7,7 +7,6 @@ import { requireRequestToken } from '../utils/requestAuth.js';
 const router = express.Router();
 const verifyWebhook = requireRequestToken({
     expectedToken: config.feishu.verificationToken,
-    // URL 验证和普通事件的 token 字段位置不同。
     getToken: (req) => req.body?.type === 'url_verification'
       ? req.body.token
       : req.body?.header?.token,

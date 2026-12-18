@@ -15,7 +15,7 @@ const procurementClient = axios.create({
 
 axiosRetry(procurementClient, { retries: 2, retryCondition: retryIdempotentRequest });
 
-// 每次请求前加入飞书应用凭证，供采购平台识别机器人身份。
+// 🌟 核心拦截器：自动注入飞书 Token
 procurementClient.interceptors.request.use(async (reqConfig) => {
   const feishuToken = await tokenManager.getTenantToken();
   const headerName = config.authHeaderName || 'Authorization';
@@ -25,7 +25,6 @@ procurementClient.interceptors.request.use(async (reqConfig) => {
   return reqConfig;
 });
 
-// 成功时只返回接口正文，失败时记录日志并继续抛出错误。
 procurementClient.interceptors.response.use(
   (res) => res.data,
   (err) => {

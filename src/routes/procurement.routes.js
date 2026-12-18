@@ -6,7 +6,6 @@ import { getBearerToken, requireRequestToken } from '../utils/requestAuth.js';
 const router = express.Router();
 const verifyWebhook = requireRequestToken({
   expectedToken: config.procurement.webhookToken,
-  // 支持专用请求头，也兼容标准 Bearer 请求头。
   getToken: (req) => req.get('x-webhook-token') || getBearerToken(req),
   name: 'Procurement webhook'
 });

@@ -35,7 +35,6 @@ assetClient.interceptors.request.use(async (reqConfig) => {
   return reqConfig;
 });
 
-// 成功时只返回接口正文，失败时记录日志并继续抛出错误。
 assetClient.interceptors.response.use(
   (res) => res.data,
   (err) => {

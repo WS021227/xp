@@ -1,9 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
 import config from '../../config/index.js';
 
-export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-
-// 根据应用密钥生成固定长度的 AES 加密密钥。
 const getStateKey = () => {
   if (!config.feishu.appSecret) {
     throw new Error('FEISHU_APP_SECRET 未配置，无法处理 OAuth state');
@@ -11,7 +8,6 @@ const getStateKey = () => {
   return createHash('sha256').update(config.feishu.appSecret).digest();
 };
 
-// 加密用户授权信息，生成可以安全放进回调链接的 state。
 export const encodeOAuthState = (value) => {
   if (!value || typeof value.openId !== 'string' || !value.openId ||
       !Number.isSafeInteger(value.issuedAt)) {
@@ -31,8 +27,7 @@ export const encodeOAuthState = (value) => {
   ].join('.');
 };
 
-// 解密并校验 state；调用方可选择允许已过期的数据通过签名校验。
-export const decodeOAuthState = (state, { allowExpired = false } = {}) => {
+export const decodeOAuthState = (state) => {
   if (typeof state !== 'string') throw new Error('无效的 OAuth state');
 
   const parts = state.split('.');
@@ -60,7 +55,7 @@ export const decodeOAuthState = (state, { allowExpired = false } = {}) => {
     !value.openId ||
     !Number.isSafeInteger(value.issuedAt) ||
     value.issuedAt > now + 30000 ||
-    (!allowExpired && now - value.issuedAt > OAUTH_STATE_TTL_MS)
+    now - value.issuedAt > 10 * 60 * 1000
   ) {
     throw new Error('无效的 OAuth state');
   }

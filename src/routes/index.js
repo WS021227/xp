@@ -9,7 +9,6 @@ router.use('/procurement', procurementRoutes);
 router.use('/internal', internalRoutes);
 router.use('/feishu', feishuRoutes); // 挂载飞书路由
 
-// 给部署平台提供简单的服务存活检查。
 router.get('/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });

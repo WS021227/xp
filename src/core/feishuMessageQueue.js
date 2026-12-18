@@ -11,7 +11,6 @@ const dedupeWindowMs = 10 * 60 * 1000;
 const maxRememberedMessages = 10000;
 let enqueueCount = 0;
 
-// 对重复事件去重后入队，避免飞书重试导致同一消息处理多次。
 export const enqueueFeishuMessage = (data) => {
   const messageId = data.messageId;
   const now = Date.now();

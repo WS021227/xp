@@ -14,7 +14,6 @@ import { logger } from '../../utils/logger.js';
 const FEISHU_TENANT_TOKEN_KEY = 'feishu_tenant_token';
 
 class FeishuTokenManager {
-  // 初始化 Token 缓存和并发刷新状态。
   constructor() {
     this.tenantTokenRefresh = null;
     this.tokenCache = new Map();
@@ -25,7 +24,6 @@ class FeishuTokenManager {
   // 1. 应用身份 Token (tenant_access_token)
   // 用于机器人主动发消息、调用不需要用户身份的 API
   // ==========================================
-  // 返回有效的应用 Token；多个并发请求会共用一次刷新。
   async getTenantToken() {
     const cached = this.tokenCache.get(FEISHU_TENANT_TOKEN_KEY);
     if (cached && cached.expireAt > Date.now()) {
@@ -43,7 +41,7 @@ class FeishuTokenManager {
     return this.tenantTokenRefresh;
   }
 
-  // 向飞书申请新的应用 Token，并缓存到当前进程。
+  // 应用级token刷新
   async _refreshTenantToken() {
     if (!config.feishu.appId || !config.feishu.appSecret) {
       throw new Error('FEISHU_APP_ID 或 FEISHU_APP_SECRET 未配置，请检查 .env 文件！');
@@ -97,7 +95,7 @@ class FeishuTokenManager {
   // ==========================================
 
   /**
-   * 根据飞书回调的 code 获取当前用户的访问凭证。
+   * 用 OAuth 授权码 (code) 换取用户的 user_access_token
    * @param {string} code - 飞书回调传回来的授权码
    */
   async getUserTokenByCode(code) {
@@ -155,7 +153,7 @@ class FeishuTokenManager {
   }
 
   /**
-   * 返回未过期的用户凭证；没有凭证或已过期时返回 null。
+   * 从缓存中获取指定用户的 Token
    * @param {string} openId - 用户的飞书 open_id
    * @returns {string|null} - 返回 token 字符串，如果不存在或过期则返回 null
    */
@@ -172,7 +170,7 @@ class FeishuTokenManager {
   }
 
   /**
-   * 只把凭证放在内存中，并单独保存其过期时间。
+   * 缓存用户的 Token
    * @param {string} openId - 用户的飞书 open_id
    * @param {string} token - user_access_token
    * @param {number} expireSeconds - 过期时间(秒)
@@ -196,7 +194,6 @@ class FeishuTokenManager {
     logger.info(`[Feishu] 用户 Token 已缓存，有效期 ${expireSeconds} 秒`);
   }
 
-  // 定期清除内存中已经过期的用户凭证。
   _pruneExpiredUserTokens() {
     const now = Date.now();
     if (now - this.lastUserTokenPruneAt < 5 * 60 * 1000) return;

@@ -9,13 +9,13 @@ export default {
     uri: process.env.MONGO_URI || 'mongodb://localhost:27017',
     dbName: process.env.MONGO_DB_NAME || 'asset_sync_db'
   },
-  // 采购平台配置
+  // 资管平台配置
   procurement: {
     baseUrl: process.env.PROCUREMENT_API_BASE,
     webhookToken: process.env.PROCUREMENT_WEBHOOK_TOKEN
   },
   internalApiToken: process.env.INTERNAL_API_TOKEN,
-  // 资管平台配置
+  // 采购平台配置
   asset: {
     baseUrl: process.env.ASSET_API_BASE || 'https://api.asset.mock'
   },
@@ -23,7 +23,6 @@ export default {
   feishu: {
     appId: process.env.FEISHU_APP_ID,
     appSecret: process.env.FEISHU_APP_SECRET,
-    verificationToken: process.env.FEISHU_VERIFICATION_TOKEN,
     apiBase: process.env.FEISHU_API_BASE || 'https://open.feishu.cn/open-apis',
     redirectUri: process.env.FEISHU_REDIRECT_URI || 'http://localhost:3000/api/feishu/callback',
     oauthUrl: process.env.FEISHU_AUTH_URL || 'https://open.feishu.cn/open-apis/authen/v1/index'

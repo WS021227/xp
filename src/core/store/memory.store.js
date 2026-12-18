@@ -17,7 +17,7 @@ const __dirname = path.dirname(__filename);
  * @class MemoryStore
  * @description 内存存储 + 本地 WAL 日志 + 快照机制
  * 1. 数据存储在内存中，支持 TTL 过期
- * 2. 所有写操作都会追加到本地操作日志（WAL，memory_wal.log）
+ * 2. 所有写操作都会追加到本地 WAL 日志文件 (memory_wal.log)
  * 3. 定时快照内存数据到 memory_snapshot.json，防止 WAL 文件过大
  * 4. 启动时会从快照和 WAL 恢复数据，并过滤掉已过期的数据
  * 5. 定时清理过期数据，避免内存泄漏
@@ -31,7 +31,6 @@ const __dirname = path.dirname(__filename);
  * const stats = store.getStats(); // 获取内存使用情况 
  */
 class MemoryStore {
-  // 准备内存 Map、WAL 文件路径和后台清理任务。
   constructor() {
     // 使用 Map 代替普通对象，避免 key 冲突和原型链问题
     this.store = new Map();
@@ -66,7 +65,7 @@ class MemoryStore {
     if (this.snapshotInterval.unref) this.snapshotInterval.unref();
   }
 
-  // 恢复快照和操作日志，然后打开日志文件继续追加记录。
+  // 初始化方法，恢复数据
   async init() {
     this._recover();
     // 恢复并清理旧记录后再以追加模式打开 WAL。
@@ -76,7 +75,7 @@ class MemoryStore {
     this.closePromise = null;
   }
 
-  // 先读快照，再按顺序重放操作日志，并跳过过期或敏感凭证记录。
+  // 恢复数据：先从快照恢复，再从 WAL 恢复，过滤掉已过期的数据
   _recover() {
     try {
       let skippedExpiredCount = 0;
@@ -150,13 +149,12 @@ class MemoryStore {
     }
   }
 
-  // 判断这个键是否属于不应写入本地文件的飞书 Token。
   _isSensitiveTokenKey(key) {
     return typeof key === 'string' &&
       (key === 'feishu_tenant_token' || key.startsWith('user_token_'));
   }
 
-  // 设置键值对并写入操作日志；有效期单位为秒，默认一天。
+  // 设置键值对，支持 TTL（秒），默认 1 天
   async set(key, value, ttlSeconds = 86400) {
     if (typeof key !== 'string' || !key) {
       throw new Error('MemoryStore 的 key 必须是非空字符串');
@@ -180,7 +178,6 @@ class MemoryStore {
     if (this.walSize > 10 * 1024 * 1024) await this._takeSnapshot();
   }
 
-  // 只有键不存在或已过期时才写入，避免重复占用。
   async setIfAbsent(key, value, ttlSeconds = 86400) {
     if (typeof key !== 'string' || !key) {
       throw new Error('MemoryStore 的 key 必须是非空字符串');
@@ -199,7 +196,7 @@ class MemoryStore {
     return true;
   }
 
-  // 读取未过期的数据；找不到或已过期时返回 null。
+  // 获取键值对，如果过期则返回 null
   async get(key) {
     const item = this.store.get(key);
     if (!item) return null;
@@ -210,7 +207,7 @@ class MemoryStore {
     return item.data;
   }
 
-  // 检查键是否存在且仍在有效期内。
+  // 检查键是否存在且未过期
   async has(key) {
     const item = this.store.get(key);
     if (!item) return false;
@@ -221,7 +218,7 @@ class MemoryStore {
     return true;
   }
 
-  // 从内存和 WAL 中删除指定键。
+  // 删除键值对
   async del(key) {
     if (!this.walStream || this.closed || this.closing) {
       throw new Error('MemoryStore 未初始化或已关闭');
@@ -230,7 +227,7 @@ class MemoryStore {
     await this._appendWal(JSON.stringify({ op: 'DEL', key, t: Date.now() }) + '\n');
   }
 
-  // 扫描内存并移除已经过期的数据。
+  // 定时扫描并清理所有过期数据
   _cleanup() {
     const now = Date.now();
     let deletedCount = 0;
@@ -247,7 +244,7 @@ class MemoryStore {
     }
   }
 
-  // 按顺序把一条操作记录追加到日志文件。
+  // 清理卡住的超时任务
   async _appendWal(log) {
     return this._queuePersistence(async () => {
       if (!this.walStream) {
@@ -256,13 +253,11 @@ class MemoryStore {
 
       const stream = this.walStream;
       await new Promise((resolve, reject) => {
-        // 写入失败时先移除监听，再把错误交给调用方。
         const onError = (err) => {
           stream.removeListener('error', onError);
           reject(err);
         };
         stream.once('error', onError);
-        // 等待当前这条 WAL 记录写完后再更新文件大小。
         stream.write(log, (err) => {
           stream.removeListener('error', onError);
           if (err) reject(err);
@@ -273,14 +268,12 @@ class MemoryStore {
     });
   }
 
-  // 把文件写入操作串行执行，避免日志和快照互相覆盖。
   _queuePersistence(operation) {
     const operationPromise = this.persistenceTail.then(operation);
     this.persistenceTail = operationPromise.catch(() => {});
     return operationPromise;
   }
 
-  // 创建一个快照任务；已有快照在执行时复用同一个 Promise。
   _takeSnapshot() {
     if (this.snapshotPromise) return this.snapshotPromise;
     const snapshotPromise = this._queuePersistence(() => this._writeSnapshot());
@@ -292,7 +285,6 @@ class MemoryStore {
     return trackedSnapshot;
   }
 
-  // 写入完整快照后清空旧操作日志，再重新打开日志文件。
   async _writeSnapshot() {
     // 快照前也做一次清理
     this._cleanup();
@@ -315,16 +307,13 @@ class MemoryStore {
     logger.info(`[MemoryStore] 触发全量快照，数据量: ${this.store.size}`);
   }
 
-  // 等待文件流安全结束，并把写入错误传给调用方。
   _finishStream(stream) {
     if (!stream) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      // 文件流异常结束时解除完成监听并返回错误。
       const onError = (err) => {
         stream.removeListener('finish', onFinish);
         reject(err);
       };
-      // 文件流正常结束时解除错误监听并完成等待。
       const onFinish = () => {
         stream.removeListener('error', onError);
         resolve();
@@ -335,7 +324,7 @@ class MemoryStore {
     });
   }
 
-  // 清理定时器，保存最终快照并关闭 WAL 文件流。
+  // 优雅关闭
   async close() {
     if (this.closePromise) return this.closePromise;
     if (this.closed && !this.walStream) return;
@@ -357,7 +346,7 @@ class MemoryStore {
     return this.closePromise;
   }
 
-  // 返回当前记录数量和 Node.js 进程的内存用量。
+  // 调试用：获取当前内存使用情况
   getStats() {
     return {
       size: this.store.size,

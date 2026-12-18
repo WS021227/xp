@@ -1,7 +1,6 @@
 import { logger } from '../utils/logger.js';
 
 class MemoryQueue {
-  // 保存队列配置，并初始化等待中的任务和统计数据。
   constructor(name, handler, options = {}) {
     this.name = name;
     this.handler = handler;
@@ -23,7 +22,6 @@ class MemoryQueue {
     };
   }
 
-  // 新增一个任务；队列已关闭或已满时返回 false。
   add(jobName, data) {
     if (this.closed || this._queueLength() >= this.maxLength) {
       this.stats.totalRejected++;
@@ -45,12 +43,10 @@ class MemoryQueue {
     return job.id;
   }
 
-  // 返回当前还未开始处理的任务数。
   _queueLength() {
     return this.queue.length - this.queueHead;
   }
 
-  // 从队头取出一个任务，并在必要时压缩已处理的数组空间。
   _dequeue() {
     const job = this.queue[this.queueHead++];
     if (this.queueHead >= 1024 && this.queueHead * 2 >= this.queue.length) {
@@ -60,7 +56,6 @@ class MemoryQueue {
     return job;
   }
 
-  // 在并发数量允许时持续启动等待任务。
   _process() {
     while (this.running < this.maxConcurrent && this._queueLength() > 0) {
       const job = this._dequeue();
@@ -88,7 +83,6 @@ class MemoryQueue {
     }
   }
 
-  // 返回队列长度、运行数和累计处理结果。
   getStats() {
     return {
       name: this.name,
@@ -100,7 +94,6 @@ class MemoryQueue {
     };
   }
 
-  // 停止接收新任务，并等待当前任务处理完毕。
   async close() {
     this.closed = true;
     const deadline = Date.now() + 30000;
