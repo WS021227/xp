@@ -9,15 +9,15 @@ export default {
     uri: process.env.MONGO_URI || 'mongodb://localhost:27017',
     dbName: process.env.MONGO_DB_NAME || 'asset_sync_db'
   },
-  // 资管平台配置
+  // 采购平台配置
   procurement: {
     baseUrl: process.env.PROCUREMENT_API_BASE,
     webhookToken: process.env.PROCUREMENT_WEBHOOK_TOKEN
   },
   internalApiToken: process.env.INTERNAL_API_TOKEN,
-  // 采购平台配置
+  // 资产平台配置
   asset: {
-    baseUrl: process.env.ASSET_API_BASE || 'https://api.asset.mock'
+    baseUrl: process.env.ASSET_API_BASE
   },
   // 飞书配置
   feishu: {

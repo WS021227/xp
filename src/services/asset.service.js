@@ -132,7 +132,7 @@ export const handleAuthorizationCardAction = async ({ chatId, messageId, senderI
   try {
     intent = decodeOAuthState(actionValue.state);
   } catch {
-    await messageSender.sendText(receiveId, '此授权卡片已过期，请重新发送“查询资产”。', receiveIdType);
+    await messageSender.sendText(receiveId, '此授权卡片已过期”。', receiveIdType);
     return;
   }
 
@@ -177,9 +177,8 @@ const fetchAndReplyAssets = async (chatId, openId, keyword) => {
     // 2. 调用资产平台 API (拦截器会自动注入 user_access_token)
     logger.debug('[AssetService] 调用资产平台 API');
 
-    const res = await assetClient.get('/api/assets/my-list', {
-      params: { keyword: keyword || undefined },
-      openId
+    const res = await assetClient.get('/assetsInfo/aggregateList', {
+      params: { keyword: keyword || undefined }
     });
 
     // 3. 格式化结果并回复
