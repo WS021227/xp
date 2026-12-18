@@ -1,17 +1,19 @@
 import { logger } from '../utils/logger.js';
 
 class MemoryQueue {
+  // 保存队列配置，并初始化等待中的任务和统计数据。
   constructor(name, handler, options = {}) {
     this.name = name;
     this.handler = handler;
     this.maxConcurrent = options.maxConcurrent || 20;
     this.maxLength = options.maxLength || 1000;
-    this.taskTimeout = options.taskTimeout || 60 * 1000; // 🌟 默认 60 秒超时
-    
+    this.taskTimeout = options.taskTimeout || 60 * 1000;
+
     this.running = 0;
     this.queue = [];
-    
-    // 🌟 新增：统计信息
+    this.queueHead = 0;
+    this.closed = false;
+
     this.stats = {
       totalAdded: 0,
       totalCompleted: 0,
@@ -19,120 +21,100 @@ class MemoryQueue {
       totalTimeout: 0,
       totalRejected: 0
     };
-    
-    // 🌟 新增：定时清理卡住的任务（每 30 秒检查一次）
-    this.cleanupInterval = setInterval(() => {
-      this._cleanupStuckTasks();
-    }, 30 * 1000);
-    
-    if (this.cleanupInterval.unref) this.cleanupInterval.unref();
   }
 
+  // 新增一个任务；队列已关闭或已满时返回 false。
   add(jobName, data) {
-    if (this.queue.length >= this.maxLength) {
+    if (this.closed || this._queueLength() >= this.maxLength) {
       this.stats.totalRejected++;
-      logger.error(`[Queue:${this.name}] 队列已满(${this.maxLength})，触发背压，拒绝入队`);
+      if (this.stats.totalRejected === 1 || this.stats.totalRejected % 100 === 0) {
+        logger.warn(`[Queue:${this.name}] 拒绝入队，等待队列长度: ${this._queueLength()}，累计拒绝: ${this.stats.totalRejected}`);
+      }
       return false;
     }
-    
+
     const job = {
       id: `${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
       name: jobName,
-      data,
-      addedAt: Date.now() // 🌟 记录入队时间
+      data
     };
-    
+
     this.queue.push(job);
     this.stats.totalAdded++;
     this._process();
     return job.id;
   }
 
-  _process() {
-    if (this.running >= this.maxConcurrent || this.queue.length === 0) return;
-
-    const job = this.queue.shift();
-    this.running++;
-
-    // 🌟 核心修复：给每个任务加超时保护
-    const timeoutId = setTimeout(() => {
-      this.stats.totalTimeout++;
-      logger.error(`[Queue:${this.name}] 任务超时(${this.taskTimeout}ms): ${job.id}`);
-    }, this.taskTimeout);
-
-    Promise.resolve()
-      .then(() => this.handler(job))
-      .then(() => {
-        this.stats.totalCompleted++;
-        clearTimeout(timeoutId);
-      })
-      .catch(err => {
-        this.stats.totalFailed++;
-        clearTimeout(timeoutId);
-        logger.error(`[Queue:${this.name}] 任务失败: ${job.id}`, err);
-      })
-      .finally(() => {
-        this.running--;
-        this._process();
-      });
+  // 返回当前还未开始处理的任务数。
+  _queueLength() {
+    return this.queue.length - this.queueHead;
   }
 
-  // 🌟 核心修复：清理卡住的超时任务
-  _cleanupStuckTasks() {
-    const now = Date.now();
-    let stuckCount = 0;
-    
-    // 清理队列中等待过久的任务
-    this.queue = this.queue.filter(job => {
-      const waitTime = now - job.addedAt;
-      if (waitTime > this.taskTimeout * 2) { // 等待时间超过超时时间的 2 倍
-        stuckCount++;
+  // 从队头取出一个任务，并在必要时压缩已处理的数组空间。
+  _dequeue() {
+    const job = this.queue[this.queueHead++];
+    if (this.queueHead >= 1024 && this.queueHead * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.queueHead);
+      this.queueHead = 0;
+    }
+    return job;
+  }
+
+  // 在并发数量允许时持续启动等待任务。
+  _process() {
+    while (this.running < this.maxConcurrent && this._queueLength() > 0) {
+      const job = this._dequeue();
+      this.running++;
+
+      const timeoutId = setTimeout(() => {
         this.stats.totalTimeout++;
-        logger.warn(`[Queue:${this.name}] 清理等待过久的任务: ${job.id} (等待 ${waitTime}ms)`);
-        return false;
-      }
-      return true;
-    });
-    
-    if (stuckCount > 0) {
-      logger.info(`[Queue:${this.name}] 清理了 ${stuckCount} 个卡住的任务`);
+        logger.error(`[Queue:${this.name}] 任务超时(${this.taskTimeout}ms): ${job.id}`);
+      }, this.taskTimeout);
+
+      Promise.resolve()
+        .then(() => this.handler(job))
+        .then(() => {
+          this.stats.totalCompleted++;
+        })
+        .catch(err => {
+          this.stats.totalFailed++;
+          logger.error(`[Queue:${this.name}] 任务失败: ${job.id}`, err);
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
+          this.running--;
+          this._process();
+        });
     }
   }
 
-  // 🌟 新增：获取队列状态
+  // 返回队列长度、运行数和累计处理结果。
   getStats() {
     return {
       name: this.name,
-      queueLength: this.queue.length,
+      queueLength: this._queueLength(),
       running: this.running,
       maxLength: this.maxLength,
       maxConcurrent: this.maxConcurrent,
-      stats: this.stats
+      stats: { ...this.stats }
     };
   }
 
-  // 🌟 新增：优雅关闭
+  // 停止接收新任务，并等待当前任务处理完毕。
   async close() {
-    if (this.cleanupInterval) clearInterval(this.cleanupInterval);
-    
-    // 等待当前运行的任务完成（最多等 30 秒）
-    if (this.running > 0) {
-      logger.info(`[Queue:${this.name}] 等待 ${this.running} 个运行中的任务完成...`);
-      await new Promise(resolve => {
-        const check = setInterval(() => {
-          if (this.running === 0) {
-            clearInterval(check);
-            resolve();
-          }
-        }, 100);
-        setTimeout(() => {
-          clearInterval(check);
-          resolve();
-        }, 30000);
-      });
+    this.closed = true;
+    const deadline = Date.now() + 30000;
+
+    while (this.running > 0 || this._queueLength() > 0) {
+      if (Date.now() >= deadline) {
+        logger.error(`[Queue:${this.name}] 关闭等待超时，剩余运行中任务: ${this.running}，排队任务: ${this._queueLength()}`);
+        return false;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
-    
+
     logger.info(`[Queue:${this.name}] 已安全关闭，统计: ${JSON.stringify(this.stats)}`);
+    return true;
   }
 }
 

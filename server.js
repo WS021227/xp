@@ -1,35 +1,24 @@
-// 防乱码：在 Node.js 启动时，强制将 Windows 终端编码切换为 UTF-8
-import { execSync } from 'child_process';
-if (process.platform === 'win32') {
-  try { execSync('chcp 65001', { stdio: 'ignore' }); } catch (e) { }
-  try { execSync('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8', { shell: 'powershell', stdio: 'ignore' }); } catch (e) { }
-}
+import { execSync } from 'node:child_process';
 import 'dotenv/config'; // 加载环境变量
-import 'express-async-errors'; // 捕获 async 错误
-import express from 'express';// Express 框架
-import cors from 'cors'; // 允许跨域请求
-import router from './src/routes/index.js'; //路由
+import app from './src/app.js';
 import config from './src/config/index.js'; // 配置
 import store from './src/core/store/index.js'; // 存储层 (内存/MongoDB)
 import { logger } from './src/utils/logger.js'; // 日志工具
 import tokenManager from './src/integrations/feishu/tokenManager.js';// 飞书 Token 管理器
 import feishuWSClient from './src/integrations/feishu/wsClient.js'; // 飞书 WebSocket 客户端
+import feishuMessageQueue from './src/core/feishuMessageQueue.js';
+import syncQueue from './src/core/syncQueue.js';
+import { getList } from './playwright/xpamApi.js';
 
-const app = express();
-app.use(express.json());// 解析POST JSON 请求体
-app.use(express.urlencoded({ extended: true }));// 解析POST URL-encoded 请求体（表单）
-app.use(cors());// 允许跨域请求
+if (process.platform === 'win32' && process.stdout.isTTY) {
+  try {
+    execSync('chcp 65001', { stdio: 'ignore' });
+  } catch (err) {
+    logger.warn({ err }, '无法将 Windows 控制台切换为 UTF-8');
+  }
+}
 
-app.use('/api', router);// 注册路由
-
-/**
- * 全局错误处理器
- * 捕获所有未处理的异常，返回 500 错误
- */
-app.use((err, req, res, next) => {
-  logger.error(`Global Error: ${err.message}`);
-  res.status(500).json({ error: 'Internal Server Error' });
-});
+let httpServer;
 
 /**
  * 启动函数
@@ -37,10 +26,13 @@ app.use((err, req, res, next) => {
  * 2. 预热飞书 Token (用于主动调用 API 发消息)
  * 3. 启动飞书 WebSocket 长连接
  * 4. 启动 Express HTTP 服务
+ * @returns {Promise<void>}
  */
 async function start() {
   // 1. 初始化存储层 (内存/MongoDB)
   await store.init();
+
+  getList();
 
   // 2. 预热飞书 Token (用于主动调用 API 发消息)
   try {
@@ -67,7 +59,7 @@ async function start() {
   }
 
   // 4. 启动 Express HTTP 服务
-  app.listen(config.port, () => {
+  httpServer = app.listen(config.port, () => {
     logger.info(`Server running on http://localhost:${config.port}`);
     logger.info(`Storage Mode: ${config.storageMode.toUpperCase()}`);
     logger.info('[OK] 所有核心组件初始化完毕，系统已就绪！');
@@ -77,7 +69,10 @@ async function start() {
 /**
  * 启动应用
  */
-start();
+start().catch(err => {
+  logger.error({ err }, '应用启动失败');
+  process.exit(1);
+});
 
 /**
  * 优雅退出处理器
@@ -85,21 +80,35 @@ start();
  * 2. 关闭所有队列和存储层
  * 3. 输出日志并退出进程
  */
-process.on('SIGINT', async () => {
-  logger.info('收到退出信号，开始优雅关闭...');
-  
+let shuttingDown = false;
+// 收到退出信号后停止接收请求，等待队列和存储安全关闭。
+const shutdown = async (signal) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, '收到退出信号，开始优雅关闭...');
+
   try {
-    // 1. 关闭所有队列
-    // await syncQueue.close();
-    // await feishuQueue.close();
-    
-    // 2. 关闭存储层
+    feishuWSClient.stop();
+    if (httpServer) {
+      await new Promise((resolve, reject) => {
+        httpServer.close(err => err ? reject(err) : resolve());
+      });
+    }
+
+    const queuesClosed = await Promise.all([
+      feishuMessageQueue.close(),
+      syncQueue.close()
+    ]);
     await store.close();
-    
-    logger.info('所有组件已安全关闭');
+
+    const exitCode = queuesClosed.every(Boolean) ? 0 : 1;
+    logger.info({ exitCode }, '所有组件已关闭');
+    process.exit(exitCode);
   } catch (err) {
-    logger.error('关闭过程中出错:', err);
+    logger.error({ err }, '关闭过程中出错');
+    process.exit(1);
   }
-  
-  process.exit(0);
-});
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

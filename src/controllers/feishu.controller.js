@@ -1,15 +1,10 @@
 /**
  * 飞书 Webhook 处理器（接收消息）
  */
-import MemoryQueue from '../core/memoryQueue.js';
-import feishuMessageWorker from '../workers/feishuMessage.worker.js';
+import { enqueueFeishuMessage } from '../core/feishuMessageQueue.js';
 import { logger } from '../utils/logger.js';
-import crypto from 'crypto';
-import config from '../config/index.js';
 
-// 初始化飞书消息处理队列 (并发 10，最大堆积 1000)
-const feishuQueue = new MemoryQueue('feishu_msg_queue', feishuMessageWorker, 10, 1000);
-
+/** 接收飞书事件，并把需要处理的消息放入队列。 */
 export const handleWebhook = async (req, res, next) => {
   try {
     const body = req.body;
@@ -45,10 +40,9 @@ export const handleWebhook = async (req, res, next) => {
         const chatId = message.chat_id; // 用于回复消息的 ID
         const senderId = sender.sender_id.open_id; // 发送者的 open_id
 
-        logger.info(`[Feishu] 收到消息: "${textContent}" from ${senderId}`);
+        logger.debug(`[Feishu] 收到消息事件: ${eventId}`);
 
-        // 5. 扔进异步队列 (核心：必须在 3 秒内返回 200，否则飞书会重试)
-        const added = feishuQueue.add('process_message', {
+        const added = enqueueFeishuMessage({
           eventId,
           chatId,
           senderId,
@@ -56,9 +50,28 @@ export const handleWebhook = async (req, res, next) => {
           messageId: message.message_id
         });
 
-        if (!added) {
-          logger.warn('[Feishu] 队列已满，丢弃消息');
+        if (added === false) {
+          logger.warn('[Feishu] 消息队列已满，返回 503 等待平台重试');
+          return res.set('Retry-After', '1').status(503).json({ error: 'Service busy' });
         }
+      }
+    }
+
+    if (eventType === 'card.action.trigger') {
+      const added = enqueueFeishuMessage({
+        eventId,
+        messageId: eventId,
+        cardAction: {
+          chatId: event.context?.open_chat_id || event.open_chat_id,
+          messageId: event.context?.open_message_id || event.open_message_id,
+          senderId: event.operator?.open_id,
+          value: event.action?.value
+        }
+      });
+
+      if (added === false) {
+        logger.warn('[Feishu] 卡片操作队列已满，返回 503 等待平台重试');
+        return res.set('Retry-After', '1').status(503).json({ error: 'Service busy' });
       }
     }
 

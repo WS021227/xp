@@ -6,6 +6,7 @@
  *    用于代表具体员工调用资产平台等强校验系统
  */
 import axios from 'axios';
+import { createHmac } from 'crypto';
 import config from '../../config/index.js';
 import store from '../../core/store/index.js';
 import { logger } from '../../utils/logger.js';
@@ -13,44 +14,43 @@ import { logger } from '../../utils/logger.js';
 const FEISHU_TENANT_TOKEN_KEY = 'feishu_tenant_token';
 
 class FeishuTokenManager {
+  // 初始化 Token 缓存和并发刷新状态。
   constructor() {
-    this.isRefreshing = false;
+    this.tenantTokenRefresh = null;
+    this.tokenCache = new Map();
+    this.lastUserTokenPruneAt = 0;
   }
 
   // ==========================================
   // 1. 应用身份 Token (tenant_access_token)
   // 用于机器人主动发消息、调用不需要用户身份的 API
   // ==========================================
+  // 返回有效的应用 Token；多个并发请求会共用一次刷新。
   async getTenantToken() {
-    logger.info('[Feishu] getTenantToken: 开始获取应用 Token...');
-
-    // 1. 检查缓存
-    const cached = await store.get(FEISHU_TENANT_TOKEN_KEY);
+    const cached = this.tokenCache.get(FEISHU_TENANT_TOKEN_KEY);
     if (cached && cached.expireAt > Date.now()) {
-      logger.info('[Feishu] getTenantToken: 命中缓存，直接返回');
-      console.log(`[Feishu Debug] 缓存 Token: ${cached.token}`);
+      logger.debug('[Feishu] 命中应用 Token 缓存');
       return cached.token;
     }
-    logger.info('[Feishu] getTenantToken: 缓存未命中或已过期，准备请求飞书 API');
 
-    // 2. 打印配置，确认 .env 是否真的读进来了
-    logger.info(`[Feishu Debug] appId: "${config.feishu.appId}"`);
-    logger.info(`[Feishu Debug] appSecret 长度: ${config.feishu.appSecret ? config.feishu.appSecret.length : 0}`);
+    if (!this.tenantTokenRefresh) {
+      this.tenantTokenRefresh = this._refreshTenantToken()
+        .finally(() => {
+          this.tenantTokenRefresh = null;
+        });
+    }
 
+    return this.tenantTokenRefresh;
+  }
+
+  // 向飞书申请新的应用 Token，并缓存到当前进程。
+  async _refreshTenantToken() {
     if (!config.feishu.appId || !config.feishu.appSecret) {
       throw new Error('FEISHU_APP_ID 或 FEISHU_APP_SECRET 未配置，请检查 .env 文件！');
     }
 
-    if (this.isRefreshing) {
-      logger.info('[Feishu] getTenantToken: 正在刷新中，等待 100ms...');
-      await new Promise(resolve => setTimeout(resolve, 100));
-      return this.getTenantToken();
-    }
-
-    this.isRefreshing = true;
     try {
       const tokenUrl = `${config.feishu.apiBase}/auth/v3/tenant_access_token/internal`;
-      logger.info(`[Feishu] 请求 URL: ${tokenUrl}`);
 
       const res = await axios.post(tokenUrl, {
         app_id: config.feishu.appId,
@@ -59,8 +59,7 @@ class FeishuTokenManager {
         headers: { 'Content-Type': 'application/json' }
       });
 
-      // 🌟 核弹级日志：打印飞书返回的完整原始数据
-      logger.info('[Feishu] 飞书 API 原始响应:', JSON.stringify(res.data, null, 2));
+      logger.info('[Feishu] 已收到应用 Token 响应');
 
       if (res.data.code !== 0) {
         throw new Error(`飞书应用 Token 获取失败: ${res.data.msg} (code: ${res.data.code})`);
@@ -70,29 +69,25 @@ class FeishuTokenManager {
       const token = res.data.tenant_access_token || res.data.app_access_token;
 
       if (!token) {
-        logger.error('[Feishu] 致命错误：飞书返回了 code 0，但没有 token 字段！完整响应:', res.data);
+        logger.error('[Feishu] 飞书返回成功状态但没有 Token 字段');
         throw new Error('飞书返回数据异常，未找到 token 字段');
       }
 
       const expire = res.data.expire || 7200;
 
-      await store.set(FEISHU_TENANT_TOKEN_KEY, {
-        token,
-        expireAt: Date.now() + (expire - 300) * 1000
-      }, expire);
+      const expireAt = Date.now() + (expire - 300) * 1000;
+      await store.set('feishu_tenant_token_expiry', { expireAt }, expire);
+      this.tokenCache.set(FEISHU_TENANT_TOKEN_KEY, { token, expireAt });
 
-      logger.info(`[Feishu] ✅ 新应用 Token 获取并缓存成功，长度: ${token.length}`);
+      logger.debug('[Feishu] 应用 Token 已刷新');
       return token;
 
     } catch (err) {
       logger.error('[Feishu] getTenantToken 捕获到异常:', {
         message: err.message,
-        status: err.response?.status,
-        responseData: err.response?.data
+        status: err.response?.status
       });
       throw err;
-    } finally {
-      this.isRefreshing = false;
     }
   }
 
@@ -102,20 +97,20 @@ class FeishuTokenManager {
   // ==========================================
 
   /**
-   * 用 OAuth 授权码 (code) 换取用户的 user_access_token
+   * 根据飞书回调的 code 获取当前用户的访问凭证。
    * @param {string} code - 飞书回调传回来的授权码
    */
   async getUserTokenByCode(code) {
-    logger.info('[Feishu] 正在用 code 换取 user_access_token...');
+    if (typeof code !== 'string' || code.length === 0) {
+      throw new Error('缺少有效的飞书授权码');
+    }
 
     try {
       // 1. 复用已有的 tenant_access_token (它就是 app_access_token)
       const appAccessToken = await this.getTenantToken();
-      logger.info('[Feishu] ✅ 已获取 app_access_token');
 
       // 2. 使用标准的 user_access_token 接口 (直接写死，杜绝配置干扰)
       const requestUrl = 'https://open.feishu.cn/open-apis/authen/v1/access_token';
-      logger.info(`[Feishu] 请求 URL: ${requestUrl}`);
 
       // 3. 发起请求 (必须使用 Bearer 鉴权)
       const userTokenRes = await axios.post(
@@ -138,11 +133,14 @@ class FeishuTokenManager {
       }
 
       const data = userTokenRes.data.data;
-      logger.info('[Feishu] ✅ user_access_token 获取成功');
+      const expire = Number(data?.expires_in);
+      if (!data?.access_token || !Number.isFinite(expire) || expire <= 0) {
+        throw new Error('飞书用户 Token 响应缺少有效凭证或过期时间');
+      }
 
       return {
         token: data.access_token,
-        expire: data.expires_in,
+        expire,
         refresh_token: data.refresh_token
       };
 
@@ -150,7 +148,6 @@ class FeishuTokenManager {
       logger.error('[Feishu] 换取 Token 失败:', {
         message: err.message,
         status: err.response?.status,
-        responseData: err.response?.data,
         requestUrl: err.config?.url
       });
       throw err;
@@ -158,35 +155,58 @@ class FeishuTokenManager {
   }
 
   /**
-   * 从缓存中获取指定用户的 Token
+   * 返回未过期的用户凭证；没有凭证或已过期时返回 null。
    * @param {string} openId - 用户的飞书 open_id
    * @returns {string|null} - 返回 token 字符串，如果不存在或过期则返回 null
    */
   async getCachedUserToken(openId) {
-    const cacheKey = `user_token_${openId}`;
-    const cached = await store.get(cacheKey);
+    this._pruneExpiredUserTokens();
+    const cached = this.tokenCache.get(`user_token_${openId}`);
 
     if (cached && cached.expireAt > Date.now()) {
       return cached.token;
     }
 
+    this.tokenCache.delete(`user_token_${openId}`);
     return null; // 返回 null 表示未授权或已过期
   }
 
   /**
-   * 缓存用户的 Token
+   * 只把凭证放在内存中，并单独保存其过期时间。
    * @param {string} openId - 用户的飞书 open_id
    * @param {string} token - user_access_token
    * @param {number} expireSeconds - 过期时间(秒)
    */
   async cacheUserToken(openId, token, expireSeconds) {
-    const cacheKey = `user_token_${openId}`;
-    await store.set(cacheKey, {
-      token,
-      expireAt: Date.now() + (expireSeconds - 300) * 1000 // 提前 5 分钟过期
-    }, expireSeconds);
+    if (typeof openId !== 'string' || !openId || typeof token !== 'string' || !token) {
+      throw new Error('用户 ID 和 Token 均不能为空');
+    }
+    if (!Number.isFinite(expireSeconds) || expireSeconds <= 0) {
+      throw new Error('用户 Token 过期时间无效');
+    }
 
-    logger.info(`[Feishu] 用户 ${openId} 的 Token 已缓存，有效期 ${expireSeconds} 秒`);
+    this._pruneExpiredUserTokens();
+    const expireAt = Date.now() + expireSeconds * 1000;
+
+    // 仅持久化过期时间；对用户 ID 做摘要，避免将其写入本地缓存键。
+    const userKeyHash = createHmac('sha256', config.feishu.appSecret).update(openId).digest('hex');
+    await store.set(`feishu_user_token_expiry_${userKeyHash}`, { expireAt }, expireSeconds);
+    this.tokenCache.set(`user_token_${openId}`, { token, expireAt });
+
+    logger.info(`[Feishu] 用户 Token 已缓存，有效期 ${expireSeconds} 秒`);
+  }
+
+  // 定期清除内存中已经过期的用户凭证。
+  _pruneExpiredUserTokens() {
+    const now = Date.now();
+    if (now - this.lastUserTokenPruneAt < 5 * 60 * 1000) return;
+    this.lastUserTokenPruneAt = now;
+
+    for (const [key, cached] of this.tokenCache.entries()) {
+      if (key.startsWith('user_token_') && cached.expireAt <= now) {
+        this.tokenCache.delete(key);
+      }
+    }
   }
 }
 

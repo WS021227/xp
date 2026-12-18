@@ -8,13 +8,10 @@
 import * as lark from '@larksuiteoapi/node-sdk';
 import config from '../../config/index.js';
 import { logger } from '../../utils/logger.js';
-import MemoryQueue from '../../core/memoryQueue.js';
-import feishuMessageWorker from '../../workers/feishuMessage.worker.js';
-
-// 复用我们之前写好的内存队列，保证消息不丢且削峰
-const feishuQueue = new MemoryQueue('feishu_msg_queue', feishuMessageWorker, 10, 1000);
+import { enqueueFeishuMessage } from '../../core/feishuMessageQueue.js';
 
 class FeishuWSClient {
+  // 创建唯一的飞书 WebSocket 客户端并初始化连接状态。
   constructor() {
     // 1. 初始化官方 SDK 的 WebSocket 客户端
     this.wsClient = new lark.WSClient({
@@ -32,13 +29,13 @@ class FeishuWSClient {
     };
   }
 
-  // 2. 启动长连接并注册事件监听
+  // 启动长连接，并把收到的消息事件放入处理队列。
   async start() {
     logger.info('[Feishu WS] 正在建立 WebSocket 长连接...');
 
     // 创建事件分发器
     const eventDispatcher = new lark.EventDispatcher({}).register({
-      // 监听“接收消息”事件 (对应之前的 im.message.receive_v1)
+      // 处理普通文本消息。
       'im.message.receive_v1': async (data) => {
         try {
           // 官方 SDK 解析后的数据结构非常干净，直接提取核心信息
@@ -57,10 +54,10 @@ class FeishuWSClient {
             // 使用 message.message_id 作为唯一标识
             const eventId = message.message_id;
 
-            logger.info(`[Feishu WS] 收到消息: "${textContent}" from ${senderId}`);
+            logger.debug(`[Feishu WS] 收到消息事件: ${eventId}`);
 
             // 3. 扔进我们之前写好的内存队列 (复用原有的异步处理逻辑)
-            const added = feishuQueue.add('process_message', {
+            const added = enqueueFeishuMessage({
               eventId,
               chatId,
               senderId,
@@ -68,12 +65,34 @@ class FeishuWSClient {
               messageId: message.message_id
             });
 
-            if (!added) {
-              logger.warn('[Feishu WS] 队列已满，丢弃消息');
+            if (added === false) {
+              logger.warn('[Feishu WS] 消息队列已满，消息未入队');
             }
           }
         } catch (err) {
           logger.error(`[Feishu WS] 事件处理异常: ${err.message}`);
+        }
+      },
+      // 处理用户点击交互卡片产生的回调。
+      'card.action.trigger': async (data) => {
+        try {
+          const eventId = data.header?.event_id;
+          const added = enqueueFeishuMessage({
+            eventId,
+            messageId: eventId,
+            cardAction: {
+              chatId: data.context?.open_chat_id || data.open_chat_id,
+              messageId: data.context?.open_message_id || data.open_message_id,
+              senderId: data.operator?.open_id,
+              value: data.action?.value
+            }
+          });
+
+          if (added === false) {
+            logger.warn('[Feishu WS] 卡片操作队列已满，操作未入队');
+          }
+        } catch (err) {
+          logger.error(`[Feishu WS] 卡片操作处理异常: ${err.message}`);
         }
       }
     });
@@ -87,9 +106,16 @@ class FeishuWSClient {
     logger.info('[Feishu WS] WebSocket 长连接已建立');
   }
 
-  // 获取连接状态
+  // 返回最近一次记录的连接状态。
   getStatus() {
     return this.connectionStatus;
+  }
+
+  // 主动断开 WebSocket 并记录断开时间。
+  stop() {
+    this.wsClient.close({ force: true });
+    this.connectionStatus.isConnected = false;
+    this.connectionStatus.lastDisconnectedAt = new Date();
   }
 }
 
