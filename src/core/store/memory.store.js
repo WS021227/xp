@@ -21,14 +21,12 @@ const __dirname = path.dirname(__filename);
  * 3. 定时快照内存数据到 memory_snapshot.json，防止 WAL 文件过大
  * 4. 启动时会从快照和 WAL 恢复数据，并过滤掉已过期的数据
  * 5. 定时清理过期数据，避免内存泄漏
- * 6. 提供 getStats() 方法获取当前内存使用情况
  * @example
  * const store = new MemoryStore();
  * await store.init();
  * await store.set('key', 'value', 3600); // 设置 key，有效期 1 小时
  * const value = await store.get('key'); // 获取 key
  * await store.del('key'); // 删除 key
- * const stats = store.getStats(); // 获取内存使用情况 
  */
 class MemoryStore {
   constructor() {
@@ -207,17 +205,6 @@ class MemoryStore {
     return item.data;
   }
 
-  // 检查键是否存在且未过期
-  async has(key) {
-    const item = this.store.get(key);
-    if (!item) return false;
-    if (Date.now() > item.expireAt) {
-      this.store.delete(key);
-      return false;
-    }
-    return true;
-  }
-
   // 删除键值对
   async del(key) {
     if (!this.walStream || this.closed || this.closing) {
@@ -346,13 +333,6 @@ class MemoryStore {
     return this.closePromise;
   }
 
-  // 调试用：获取当前内存使用情况
-  getStats() {
-    return {
-      size: this.store.size,
-      memoryUsage: process.memoryUsage()
-    };
-  }
 }
 
 export default MemoryStore;

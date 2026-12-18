@@ -168,9 +168,6 @@ export const handleFeishuCallback = async (req, res) => {
     // 3. 给浏览器返回一个友好的提示页面
     res.type('html').send(authorizationSuccessPage);
 
-    // 4. (可选) 主动触发查询逻辑，把结果发给用户
-    // await queryAndReplyAsset(openId, state_keyword);
-
   } catch (err) {
     logger.error(`[Auth] 回调处理失败: ${err.message}`);
     res.status(500).send('授权失败');

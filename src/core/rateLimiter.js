@@ -21,12 +21,8 @@ class RateLimiter {
         this.queueHead = 0;
         this.isProcessing = false;
 
-        // 统计信息
         this.stats = {
-            totalAcquired: 0,      // 成功获取令牌的次数
-            totalRejected: 0,      // 被拒绝的次数（队列满）
-            totalWaitTime: 0,      // 总等待时间(毫秒)
-            maxWaitTime: 0         // 最大等待时间(毫秒)
+            totalRejected: 0
         };
     }
 
@@ -73,15 +69,9 @@ class RateLimiter {
             }
             this.lastRun = Date.now();
 
-            // 统计等待时间
             const actualWait = Date.now() - item.startTime;
             if (actualWait > 50) { // 只打印等待超过50ms的请求
                 logger.debug(`[RateLimiter:${this.name}] 请求放行，等待时间: ${actualWait}ms`);
-            }
-            this.stats.totalAcquired++;
-            this.stats.totalWaitTime += actualWait;
-            if (actualWait > this.stats.maxWaitTime) {
-                this.stats.maxWaitTime = actualWait;
             }
 
             item.resolve(true);
@@ -104,36 +94,7 @@ class RateLimiter {
         return this.queue.length - this.queueHead;
     }
 
-    /**
-     * 获取限流器状态（用于监控）
-     */
-    getStats() {
-        const avgWaitTime = this.stats.totalAcquired > 0
-            ? (this.stats.totalWaitTime / this.stats.totalAcquired).toFixed(2)
-            : 0;
-
-        return {
-            name: this.name,
-            maxQPS: this.maxQPS,
-            currentQueueSize: this._queueLength(),
-            isProcessing: this.isProcessing,
-            stats: {
-                ...this.stats,
-                avgWaitTime: `${avgWaitTime}ms`
-            }
-        };
-    }
 }
 
-// 导出预配置的限流器实例
-// 根据飞书官方文档，API 限流通常是 50 QPS，我们保守设置为 30 QPS
+// 飞书消息发送按 2 QPS 限流，并限制等待队列长度。
 export const feishuLimiter = new RateLimiter('feishu', 2, 200);
-
-// 采购平台通常限流更严格，设置为 10 QPS
-export const procurementLimiter = new RateLimiter('procurement', 10, 100);
-
-// 资管平台设置为 20 QPS
-export const assetLimiter = new RateLimiter('asset', 20, 100);
-
-// 导出类本身，方便自定义
-export { RateLimiter };

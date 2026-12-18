@@ -83,17 +83,6 @@ class MemoryQueue {
     }
   }
 
-  getStats() {
-    return {
-      name: this.name,
-      queueLength: this._queueLength(),
-      running: this.running,
-      maxLength: this.maxLength,
-      maxConcurrent: this.maxConcurrent,
-      stats: { ...this.stats }
-    };
-  }
-
   async close() {
     this.closed = true;
     const deadline = Date.now() + 30000;

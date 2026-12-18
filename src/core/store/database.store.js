@@ -79,15 +79,6 @@ class DatabaseStore {
     return doc ? doc.value : null;
   }
 
-  async has(key) {
-    const now = new Date();
-    const doc = await this.collection.findOne({
-      key,
-      $or: [{ expires_at: { $gt: now } }, { expires_at: { $exists: false } }]
-    }, { projection: { _id: 1 } });
-    return !!doc;
-  }
-
   async del(key) {
     await this.collection.deleteOne({ key });
   }

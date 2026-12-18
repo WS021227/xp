@@ -164,11 +164,9 @@ export const handleAuthorizationCardAction = async ({ chatId, messageId, senderI
 
 /**
  * 调用资产平台 API 查询资产，并将结果回复给用户
- * 这个方法会被两个地方调用：
- * 1. 用户发消息时，如果已授权，直接调用
- * 2. OAuth 回调成功后，自动调用
+ * 用户凭证有效时由 queryMyAssets 调用
  */
-export const fetchAndReplyAssets = async (chatId, openId, keyword) => {
+const fetchAndReplyAssets = async (chatId, openId, keyword) => {
   try {
     // 1. 获取用户的 Token (必须存在，否则调用方逻辑有问题)
     const userToken = await tokenManager.getCachedUserToken(openId);
