@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>飞书授权</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #162033;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --loading: #38bdf8;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.14), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 380px;
+      padding: 36px 28px 28px;
+      border-radius: 22px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      text-align: center;
+    }
+
+    .icon-box {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 22px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--loading);
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    .card.is-ok .icon-box {
+      background: rgba(34, 197, 94, 0.14);
+      color: var(--ok);
+    }
+
+    .card.is-err .icon-box {
+      background: rgba(239, 68, 68, 0.14);
+      color: var(--err);
+    }
+
+    .icon {
+      display: none;
+      width: 36px;
+      height: 36px;
+    }
+
+    /* 默认加载态：转圈 */
+    .card:not(.is-ok):not(.is-err) .icon-loading {
+      display: block;
+      animation: spin 0.9s linear infinite;
+    }
+
+    /* 成功态：只显示勾 */
+    .card.is-ok .icon-ok {
+      display: block;
+      animation: pop 0.25s ease-out;
+    }
+
+    /* 失败态：只显示叉 */
+    .card.is-err .icon-err {
+      display: block;
+      animation: pop 0.25s ease-out;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @keyframes pop {
+      from {
+        opacity: 0;
+        transform: scale(0.65);
+      }
+
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+    }
+
+    p {
+      margin: 10px 0 0;
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--muted);
+    }
+
+    .card.is-ok p {
+      color: #86efac;
+    }
+
+    .card.is-err p {
+      color: #fca5a5;
+    }
+
+    /* 本地预览用按钮，接入正式环境可删掉 */
+    .demo-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      margin-top: 24px;
+    }
+
+    .demo-actions button {
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .demo-actions button:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+  </style>
+</head>
+
+<body>
+  <div class="card" id="card">
+    <div class="icon-box">
+      <!-- 1. 加载：转圈 -->
+      <svg class="icon icon-loading" viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.25" stroke-width="2.5" />
+        <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+      </svg>
+
+      <!-- 2. 成功：勾 -->
+      <svg class="icon icon-ok" viewBox="0 0 24 24" fill="none">
+        <path d="M5 12.5 10 17.5 19.5 7" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"
+          stroke-linejoin="round" />
+      </svg>
+
+      <!-- 3. 失败：叉 -->
+      <svg class="icon icon-err" viewBox="0 0 24 24" fill="none">
+        <path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5" stroke="currentColor" stroke-width="2.8"
+          stroke-linecap="round" />
+      </svg>
+    </div>
+
+    <h2 id="title">正在完成飞书授权</h2>
+    <p id="status">正在向服务端提交授权凭证，请稍候。</p>
+  </div>
+
+  <script>
+    (async () => {
+      const titleEl = document.getElementById("title");
+      const statusEl = document.getElementById("status");
+      const params = new URLSearchParams(window.location.search);
+
+      const code = params.get("code");
+      const state = params.get("state");
+      const error = params.get("error");
+      const errorDesc = params.get("error_description");
+
+      // 改成你的 Node 接收端点（注意 CORS）
+      const NODE_EXCHANGE_URL = "http://localhost:3003/feishu/getUserToken";
+
+      if (error) {
+        setAuthState('err');
+        titleEl.textContent = "授权未完成";
+        statusEl.className = "status err";
+        statusEl.textContent = `${error}${errorDesc ? `：${errorDesc}` : ""}`;
+        return;
+      }
+
+      if (!code || !state) {
+        setAuthState('err');
+        titleEl.textContent = "参数缺失";
+        statusEl.className = "status err";
+        statusEl.textContent = "URL 中缺少 code 或 state，请从飞书卡片重新发起授权。";
+        return;
+      }
+
+      try {
+        const res = await fetch(NODE_EXCHANGE_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, state }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          setAuthState('err');
+          throw new Error(data.message || `请求失败 (${res.status})`);
+        }
+
+        // 清理地址栏里的敏感 query，避免刷新重复触发
+        window.history.replaceState({}, "", window.location.pathname);
+        setAuthState('ok');
+        titleEl.textContent = "授权成功";
+        statusEl.className = "status ok";
+        statusEl.textContent = "飞书账号已绑定，请返回飞书继续对话。";
+      } catch (err) {
+        titleEl.textContent = "授权失败";
+        statusEl.className = "status err";
+        statusEl.textContent = err.message || "提交 code 到服务端失败，请重试。";
+      }
+    })();
+
+    function setAuthState(state, title, message) {
+      const card = document.getElementById('card');
+      card.classList.remove('is-ok', 'is-err');
+      if (state === 'ok') card.classList.add('is-ok');
+      if (state === 'err') card.classList.add('is-err');
+
+      document.getElementById('title').textContent = title;
+      document.getElementById('status').textContent = message;
+    }
+  </script>
+</body>
+
+</html>
