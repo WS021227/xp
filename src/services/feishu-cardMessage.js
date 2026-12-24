@@ -171,11 +171,11 @@ export function buildAuthNoticeCard({
  * @param {string} authUrl - 拼接好 state 的飞书 OAuth 授权链接
  */
 async function sendAuthNoticeCard(event, client) {
-    const { message, sender } = event;
-    const authUrl = buildAuthorizeUrl();
-    const card = buildAuthNoticeCard({ authUrl });
-
+    const { sender } = event;
     const openId = sender.sender_id.open_id;
+
+    const authUrl = buildAuthorizeUrl(openId);
+    const card = buildAuthNoticeCard({ authUrl });
 
     return client.im.message.create({
         params: { receive_id_type: "open_id" },
