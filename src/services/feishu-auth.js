@@ -1,6 +1,3 @@
-/**
- * 飞书授权链接、换取token
- */
 import { feishuConfig } from "../config/feishu.env.js";
 import { userDataMemory } from "../store/userDataStore.js";
 import crypto from "crypto";
@@ -50,13 +47,13 @@ export async function getUserTokenByCode(code, state) {
         throw new Error("缺少 state");
     }
 
-    // 校验state
-    if (!verifyState(state)) {
+    const stateKey = `feishu:oauth:state:${state}`;
+    const stateData = userDataMemory.get(stateKey);
+    if (!stateData?.open_id) {
         throw new Error("state 失效或不存在");
     }
-
-    // 先查缓存
-    // const memory_usertoken = userDataMemory.get(`feishu:userData:${}`);
+    // 先取出发起授权的用户，避免兑换过程中 state 过期或被重复使用。
+    userDataMemory.delete(stateKey);
 
     const tenantToken = await getTenantAccessToken();
 
@@ -85,11 +82,13 @@ export async function getUserTokenByCode(code, state) {
         throw new Error(`换取 user_token 失败: ${JSON.stringify(json)}`);
     }
 
-    // 缓存用户信息
+    // 按授权发起用户保存凭证，避免与用户资料缓存混用。
     const user_token_data = json.data;
-    const stateDate = userDataMemory.get(`feishu:userData:${state}`);
-    userDataMemory.set(`feishu:userData:${stateDate.open_id}`, user_token_data, 60 * 60 * 24 * 1000);
-    userDataMemory.delete(`feishu:userData:${state}`);
+    const expiresInMs = Number(user_token_data.expires_in) * 1000;
+    const tokenTtlMs = expiresInMs > 0
+        ? Math.max(expiresInMs - 60_000, 1_000)
+        : 24 * 60 * 60 * 1000;
+    userDataMemory.set(`feishu:auth:${stateData.open_id}`, user_token_data, tokenTtlMs);
 
     return json.data;
 }
@@ -136,20 +135,8 @@ export async function refreshUserToken(refreshToken) {
 export function createOauthState(open_id) {
     const state = crypto.randomBytes(16).toString("hex");
     // 缓存state，创建state -> open_id 映射关系
-    userDataMemory.set(`feishu:userData:${state}`, { state: state, open_id: open_id }, 1000 * 60 * 8);
+    userDataMemory.set(`feishu:oauth:state:${state}`, { state, open_id }, 1000 * 60 * 8);
     return state;
-}
-
-/**
- * 校验开放平台回调，发送回的state
- * @param {*} state 
- */
-function verifyState(state) {
-    // 取用即销毁
-    const stateObj = userDataMemory.get(`feishu:userData:${state}`);
-
-    if (!stateObj) return false;
-    return true;
 }
 
 /**
@@ -180,39 +167,38 @@ export function buildAuthorizeUrl(open_id) {
 /**
  * 
  * @param {*} user_token 使用user_token获取用户基本信息
- * @param {*} config {open_id,ttlMs}
- * @param {*} retry 网络波动时，是否再获取一次
+ * @param {*} config {{openId?: string, open_id?: string, ttlMs?: number}}
  * @returns 
  */
-export async function getUserInfoByUserToken(user_token, config, retry = true) {
+export async function getUserInfoByUserToken(user_token, config) {
     if (!user_token) throw new Error("user_token 不能为空");
 
+    const openId = config?.openId ?? config?.open_id;
+    if (!openId) throw new Error("缺少 open_id");
+
     // 先读缓存
-    const cacheKey = `feishu:userData:${config.openId}`;
+    const cacheKey = `feishu:profile:${openId}`;
     const value = userDataMemory.get(cacheKey);
     if (value) return value;
 
-    const token = await getTenantAccessToken();
     const url = new URL(
         `${feishuConfig.feishuBaseUrl}/open-apis/authen/v1/user_info`
     );
 
     const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${user_token}` },
     });
     const data = await res.json();
 
-    // 常见 token 失效/鉴权错误码：清掉 token 缓存后重试一次
-    if (retry && (res.status === 401 || data.code === 99991663 || data.code === 99991661)) {
-        userDataMemory.delete('tenant_access_token');
-        return getUserInfoByUserToken(user_token, config, false);
-    }
-
-    if (data.code !== 0) {
+    if (!res.ok || data.code !== 0) {
         throw new Error(`查询飞书用户失败: ${data.code} ${data.msg}`);
     }
 
     const user = data.data?.user ?? null;
+    if (user && user.open_id !== openId) {
+        throw new Error("飞书用户身份与授权用户不匹配");
+    }
+
     const basicInfo = user
         ? {
             openId: user.open_id,
@@ -228,7 +214,7 @@ export async function getUserInfoByUserToken(user_token, config, retry = true) {
         : null;
 
     if (basicInfo) {
-        userDataMemory.set(cacheKey, basicInfo, config.ttlMs ?? 24 * 60 * 60 * 1000);
+        userDataMemory.set(cacheKey, basicInfo, config?.ttlMs ?? 24 * 60 * 60 * 1000);
     }
 
     console.log("用户信息", basicInfo);

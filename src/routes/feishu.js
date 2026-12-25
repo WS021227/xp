@@ -18,8 +18,8 @@ router.get("/callback", (req, res) => {
  */
 router.post("/getUserToken", async (req, res) => {
     const { code, state } = req.body;
-    const userTokenData = await getUserTokenByCode(code, state);
-    res.send(userTokenData);
+    await getUserTokenByCode(code, state);
+    res.json({ ok: true });
 })
 
 export default router;
